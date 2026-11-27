@@ -57,6 +57,44 @@ interface GetShellEnvironmentOptions {
  *
  * Results are cached for 1 minute to avoid spawning shells repeatedly.
  */
+/**
+ * Windows has no login shell to capture an environment from, so the
+ * shell-env path below can only fall back to the (possibly stale)
+ * process environment inherited from Explorer. Read the fresh User and
+ * Machine environments from the registry instead — the same source
+ * Windows itself uses when starting a new process — merging PATH the
+ * Windows way (Machine PATH first, then User PATH appended). This makes
+ * variables and PATH entries set after the app launched visible without
+ * a logout/restart.
+ */
+async function getWindowsRegistryEnv(): Promise<Record<string, string>> {
+	const script = [
+		"$ErrorActionPreference = 'Stop'",
+		"$machine = [Environment]::GetEnvironmentVariables('Machine')",
+		"$user = [Environment]::GetEnvironmentVariables('User')",
+		"$merged = @{}",
+		"foreach ($k in $machine.Keys) { $merged[$k] = $machine[$k] }",
+		"foreach ($k in $user.Keys) { $merged[$k] = $user[$k] }",
+		"$machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')",
+		"$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')",
+		"$merged['Path'] = @($machinePath, $userPath) | Where-Object { $_ } | Join-String -Separator ';'",
+		"$merged | ConvertTo-Json -Compress",
+	].join("; ");
+	const { stdout } = await execFileAsync(
+		"powershell.exe",
+		["-NoProfile", "-NonInteractive", "-Command", script],
+		{ encoding: "utf8", timeout: SHELL_ENV_TIMEOUT_MS },
+	);
+	const parsed = JSON.parse(stdout) as Record<string, unknown>;
+	const env: Record<string, string> = {};
+	for (const [key, value] of Object.entries(parsed)) {
+		if (typeof value === "string") env[key] = value;
+	}
+	if (!env.Path && !env.PATH) throw new Error("registry env missing Path");
+	env.PATH = env.Path;
+	return env;
+}
+
 export async function getShellEnvironment(
 	options?: GetShellEnvironmentOptions,
 ): Promise<Record<string, string>> {
@@ -67,7 +105,10 @@ export async function getShellEnvironment(
 	}
 
 	try {
-		const env = await getShellEnvWithTimeout();
+		const env =
+			process.platform === "win32"
+				? await getWindowsRegistryEnv()
+				: await getShellEnvWithTimeout();
 		cachedEnv = env as Record<string, string>;
 		cacheTime = now;
 		isFallbackCache = false;
