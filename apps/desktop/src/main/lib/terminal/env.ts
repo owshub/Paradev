@@ -75,7 +75,11 @@ export function getDefaultShell(): string {
 	const platform = os.platform();
 
 	if (platform === "win32") {
-		return process.env.COMSPEC || "powershell.exe";
+		// COMSPEC is cmd.exe on virtually every Windows machine, and cmd.exe
+		// cannot run the PowerShell-style environment prefixes or agent TUIs
+		// this app generates. PowerShell ships with Windows 10/11 — prefer it.
+		// (A shell the user picked in settings still wins above.)
+		return "powershell.exe";
 	}
 
 	if (process.env.SHELL) {
