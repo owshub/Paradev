@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { acpStartModes, presetForAcpHarness } from "@superset/chat/core";
 import { attachedFilesBlock } from "@superset/chat-runtime";
 import { isBuiltinAgentId } from "@superset/shared/agent-catalog";
@@ -21,6 +23,7 @@ import {
 	envOverlayPrefix,
 	sanitizePromptForPty,
 } from "@superset/shared/agent-prompt-launch";
+import { resolveCommand } from "@superset/shared/resolve-command";
 import {
 	type TerminalColors,
 	terminalColorsSchema,
@@ -543,6 +546,76 @@ export function trackTerminalAgentLaunched(
 	}
 }
 
+const execFileAsync = promisify(execFile);
+
+/**
+ * Official install commands for built-in agents, used by the Windows
+ * auto-install below. Claude Code uses its native PowerShell installer;
+ * the rest install globally via npm (Node.js present = npm on PATH).
+ */
+const WINDOWS_AGENT_INSTALLERS: Record<
+	string,
+	{ file: string; args: string[] }
+> = {
+	claude: {
+		file: "powershell.exe",
+		args: [
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			"irm https://claude.ai/install.ps1 | iex",
+		],
+	},
+	codex: {
+		file: "cmd.exe",
+		args: ["/c", "npm", "install", "-g", "@openai/codex"],
+	},
+	gemini: {
+		file: "cmd.exe",
+		args: ["/c", "npm", "install", "-g", "@google/gemini-cli"],
+	},
+	opencode: {
+		file: "cmd.exe",
+		args: ["/c", "npm", "install", "-g", "opencode-ai"],
+	},
+};
+
+const windowsInstallAttempts = new Set<string>();
+
+/**
+ * Windows: when the user picks an agent whose CLI is not installed, install
+ * it instead of letting the terminal die with "not found" — upstream never
+ * offered this, and a first-run Windows user typically has no agent CLIs at
+ * all. One attempt per agent per host-service run; failures are swallowed
+ * so the launch proceeds and the terminal shows the underlying error.
+ */
+async function ensureAgentInstalledOnWindows(
+	db: HostDb,
+	input: AgentRunInput,
+): Promise<void> {
+	if (process.platform !== "win32") return;
+	const config = resolveHostAgentConfig(db, input.agent);
+	if (!config) return;
+	const presetId = resolveAgentLaunchPresetId(config.presetId, config.command);
+	const installer = WINDOWS_AGENT_INSTALLERS[presetId];
+	if (!installer || windowsInstallAttempts.has(presetId)) return;
+	const [binary = ""] = config.command.trim().split(/\s+/);
+	if (!binary) return;
+	if (resolveCommand(binary) !== binary) return; // already installed
+	windowsInstallAttempts.add(presetId);
+	try {
+		await execFileAsync(installer.file, installer.args, {
+			timeout: 180_000,
+			windowsHide: true,
+		});
+	} catch (error) {
+		console.warn(
+			`[agent-launch] auto-install of ${presetId} failed; launching anyway`,
+			error,
+		);
+	}
+}
+
 async function runTerminalAgent(
 	ctx: Pick<
 		HostServiceContext,
@@ -551,6 +624,7 @@ async function runTerminalAgent(
 	input: AgentRunInput,
 	terminalId: string = crypto.randomUUID(),
 ): Promise<AgentRunResult> {
+	await ensureAgentInstalledOnWindows(ctx.db, input);
 	const { fullCommand, label, config } = buildTerminalAgentLaunch(
 		ctx.db,
 		input,
