@@ -161,6 +161,22 @@ export function getAppCommand(
 		];
 	}
 
+	if (platform === "win32") {
+		// Windows: editor launchers are `.cmd` shims (code.cmd, cursor.cmd, ...)
+		// that Node cannot spawn directly — route through `cmd.exe /c`, which
+		// resolves them via PATH + PATHEXT like an interactive shell does.
+		// Upstream had no win32 branch at all, so Windows fell into the Linux
+		// path and every spawn failed with "app not installed".
+		const winCandidates =
+			LINUX_CLI_CANDIDATES[app] ??
+			(LINUX_CLI_COMMANDS[app] ? [LINUX_CLI_COMMANDS[app]] : null);
+		if (!winCandidates) return null;
+		return winCandidates.map((cmd) => ({
+			command: "cmd.exe",
+			args: ["/c", cmd, targetPath],
+		}));
+	}
+
 	// Linux (and other non-macOS platforms)
 	const linuxCandidates = LINUX_CLI_CANDIDATES[app];
 	if (linuxCandidates) {
