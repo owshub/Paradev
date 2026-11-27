@@ -25,6 +25,13 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
+      # Paradev has source paths >260 chars (deeply nested dashboard
+      # components). Windows git refuses to create them unless long paths
+      # are enabled *before* checkout runs, otherwise checkout fails
+      # with "Filename too long" (git exit code 128).
+      - name: Enable Windows long paths
+        run: git config --global core.longpaths true
+
       - uses: actions/checkout@v4
 
       - name: Setup Bun
