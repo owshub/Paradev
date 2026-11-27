@@ -1,0 +1,79 @@
+name: Build Windows (unofficial)
+
+# Paradev upstream ships macOS + Linux only. Its electron-builder.ts already
+# defines a win target (NSIS, x64, icon.ico), but CI has no Windows job.
+# This workflow adds that job on a real Windows runner, which is required
+# because node-pty / better-sqlite3 / native-keymap are native C++ modules
+# that must be compiled for Windows - they cannot be cross-compiled from
+# macOS/Linux reliably.
+#
+# How to use:
+#  1. Fork https://github.com/ParadevAI/Paradev
+#  2. Copy this file to .github/workflows/build-windows.yml in your fork
+#  3. GitHub > Actions > "Build Windows (unofficial)" > Run workflow
+#  4. Download the "paradev-windows-x64" artifact -> Paradev-2.0.12-x64.exe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build - Windows (x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Setup Python (for node-gyp)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Install desktop native dependencies (rebuilds node-pty, better-sqlite3 for Windows/Electron)
+        working-directory: apps/desktop
+        run: bun run install:deps
+
+      - name: Clean dev folder
+        working-directory: apps/desktop
+        run: bun run clean:dev
+
+      - name: Generate file icons
+        working-directory: apps/desktop
+        run: bun run generate:icons
+
+      - name: Compile app with electron-vite
+        working-directory: apps/desktop
+        env:
+          SKIP_ENV_VALIDATION: "1"
+          TARGET_ARCH: x64
+        run: bun run compile:app
+
+      - name: Package Windows NSIS installer
+        working-directory: apps/desktop
+        run: bun run package -- --publish never --config electron-builder.ts --win --x64
+
+      - name: List output
+        working-directory: apps/desktop
+        shell: pwsh
+        run: Get-ChildItem release | Format-Table Name, Length
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: paradev-windows-x64
+          path: |
+            apps/desktop/release/*.exe
+            apps/desktop/release/latest.yml
+          retention-days: 30
+          if-no-files-found: error
