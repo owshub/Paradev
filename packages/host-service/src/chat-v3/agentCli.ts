@@ -29,9 +29,24 @@ export function isExecutableFile(path: string): boolean {
 
 const WIN32_DIRECT_EXEC_EXTENSIONS = [".exe", ".com"];
 
+// npm-installed agents (the install method our own error message recommends)
+// land on PATH as `.cmd` shims, never as `.exe`. Upstream only looked for
+// direct-exec extensions, so an npm-installed claude/codex/gemini was
+// reported "not found" no matter how new it was. `.cmd`/`.bat` rank last:
+// a real `.exe` (native installer) still wins when both exist.
+const WIN32_SCRIPT_EXTENSIONS = [".cmd", ".bat"];
+
 function candidateNames(binary: string): string[] {
 	if (process.platform !== "win32") return [binary];
-	return WIN32_DIRECT_EXEC_EXTENSIONS.map((ext) => binary + ext);
+	return [...WIN32_DIRECT_EXEC_EXTENSIONS, ...WIN32_SCRIPT_EXTENSIONS].map(
+		(ext) => binary + ext,
+	);
+}
+
+function isScriptShim(command: string): boolean {
+	if (process.platform !== "win32") return false;
+	const lower = command.toLowerCase();
+	return WIN32_SCRIPT_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
 export function findOnPath(
@@ -75,11 +90,19 @@ async function probeVersion(
 	if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.version;
 	let version: string | null = null;
 	try {
-		const { stdout, stderr } = await execFileAsync(command, ["--version"], {
-			env,
-			timeout: VERSION_TIMEOUT_MS,
-			signal,
-		});
+		// Node cannot execFile a `.cmd`/`.bat` directly (it is a batch script,
+		// not a binary); route those through cmd.exe like a shell would.
+		const { stdout, stderr } = isScriptShim(command)
+			? await execFileAsync("cmd.exe", ["/c", command, "--version"], {
+					env,
+					timeout: VERSION_TIMEOUT_MS,
+					signal,
+				})
+			: await execFileAsync(command, ["--version"], {
+					env,
+					timeout: VERSION_TIMEOUT_MS,
+					signal,
+				});
 		version = parseVersion(stdout) ?? parseVersion(stderr);
 	} catch {
 		version = null;
