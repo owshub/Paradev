@@ -43,6 +43,13 @@ function resolveDelimiter(prompt: string, randomId: string): string {
 }
 
 export function quoteSingleShell(value: string): string {
+	if (process.platform === "win32") {
+		// The Windows terminal is PowerShell (see getDefaultShell), where a
+		// single quote inside a single-quoted string escapes by doubling it.
+		// The POSIX '\\'' sequence is a syntax error there, which broke any
+		// prompt containing an apostrophe.
+		return `'${value.replaceAll("'", "''")}'`;
+	}
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
@@ -78,6 +85,14 @@ export function agentCommandText(command: string, args: string[]): string {
 }
 
 export function envOverlayPrefix(env: Record<string, string>): string {
+	if (process.platform === "win32") {
+		// PowerShell has no `KEY=value command` prefix syntax; set the
+		// variables in the session first, then run the command.
+		const assignments = Object.entries(env).map(
+			([key, value]) => `$env:${key} = ${quoteSingleShell(value)}`,
+		);
+		return assignments.length > 0 ? `${assignments.join("; ")}; ` : "";
+	}
 	const assignments = Object.entries(env).map(
 		([key, value]) => `${key}=${quoteSingleShell(value)}`,
 	);
