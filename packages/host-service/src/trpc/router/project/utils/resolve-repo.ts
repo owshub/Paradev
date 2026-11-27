@@ -201,9 +201,36 @@ async function gitInitMainBranch(targetPath: string): Promise<void> {
 /** The `--allow-empty` scaffold commit that gives a brand new repo a real
  * branch/HEAD. Shared by every path that inits or adopts a repo with no
  * commits yet. */
-async function commitInitialEmpty(repoPath: string): Promise<void> {
+async function getGitConfigValue(
+	git: ReturnType<typeof createUserSimpleGit>,
+	key: string,
+): Promise<string | null> {
 	try {
-		await createUserSimpleGit(repoPath).raw([
+		const result = await git.getConfig(key);
+		return result.value?.trim() || null;
+	} catch {
+		return null;
+	}
+}
+
+async function commitInitialEmpty(repoPath: string): Promise<void> {
+	const git = createUserSimpleGit(repoPath);
+	// A fresh machine may have no git identity configured at all. The
+	// scaffold commit is authored by Paradev (see scaffoldCommitArgs), so
+	// when the user has not configured user.name/user.email, supply a
+	// per-invocation Paradev identity instead of failing project creation
+	// with "Git user is not configured". The user's own identity, when set,
+	// always wins — these `-c` overrides only fill the gaps.
+	const [authorName, authorEmail] = await Promise.all([
+		getGitConfigValue(git, "user.name"),
+		getGitConfigValue(git, "user.email"),
+	]);
+	const identityArgs: string[] = [];
+	if (!authorName) identityArgs.push("-c", "user.name=Paradev");
+	if (!authorEmail) identityArgs.push("-c", "user.email=paradev@localhost");
+	try {
+		await git.raw([
+			...identityArgs,
 			...scaffoldCommitArgs,
 			"--allow-empty",
 			"-m",
